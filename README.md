@@ -42,7 +42,8 @@ away. The pictures show the left channel; the sound is stereo.
 
 **Mask** plays a painted stamp (frequency up, time across) in step with the song. Press *Paint* on its picture for
 the canvas, start from a pattern (sweep, rise, gate, stripes, blocks), or load a picture: bright = open. On macOS
-and Windows you can also drop a picture on the window. Stamps are saved with the project.
+and Windows you can also drop a picture on the window. Stamps are saved with the project. Set to *add*, it paints its stamp as
+sound, but only while something is playing.
 
 **Feedback** sends its slot's output back into slot 1, so the slots before it edit every repeat again: Shift
 before it makes echoes that climb, Blur echoes that wash out. Slots after it hear each repeat once.

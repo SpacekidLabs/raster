@@ -92,6 +92,12 @@ impl Plans {
 /// Columns between a sound coming in and `last_column` showing it, and one to spare.
 const CLEAN_COLS: usize = SLOTS * LOOK + 2;
 
+/// A Mask adds its stamp only while a sound comes in: anything over this (dB), and after it
+/// for HOLD seconds, then fading out over FADE seconds.
+const PLAYING_DB: f32 = -90.0;
+const PLAYING_HOLD: f32 = 0.25;
+const PLAYING_FADE: f32 = 0.25;
+
 pub struct Engine {
     m: usize,
     hop: usize,
@@ -115,6 +121,10 @@ pub struct Engine {
     pghi: Pghi,
     /// The sound's own last columns, before any echo joins them: for the window only.
     clean: Vec<f32>,
+    /// For the same columns: is a sound coming in (1), or how far its hold has faded (to 0)?
+    playing: [f32; CLEAN_COLS],
+    /// Columns since the last one with a sound in it.
+    since_sound: u32,
     /// Number of the newest input column.
     newest: u64,
     /// Recent input energy (peak hold), for the level guard.
@@ -154,6 +164,8 @@ impl Engine {
             slots: (0..SLOTS).map(|i| Slot::new(seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9))).collect(),
             pghi: Pghi::new(MAX_BINS, seed ^ 0x5bd1_e995),
             clean: vec![0.0; CLEAN_COLS * MAX_BINS],
+            playing: [0.0; CLEAN_COLS],
+            since_sound: u32::MAX,
             newest: 0,
             ref_energy: 0.0,
             fb: vec![0.0; FB_COLS * MAX_BINS],
@@ -198,6 +210,8 @@ impl Engine {
         }
         self.pghi.reset();
         self.clean.iter_mut().for_each(|x| *x = 0.0);
+        self.playing = [0.0; CLEAN_COLS];
+        self.since_sound = u32::MAX;
         // Far from zero, so `c - n` never wraps.
         self.newest = 1 << 20;
         self.ref_energy = 0.0;
@@ -264,8 +278,12 @@ impl Engine {
                     *v = db_to_v(20.0 * mag.max(1e-12).log10());
                 }
             }
-            let i = (t % CLEAN_COLS as u64) as usize * MAX_BINS;
-            self.clean[i..i + bins].copy_from_slice(&col[..bins]);
+            let i = (t % CLEAN_COLS as u64) as usize;
+            self.clean[i * MAX_BINS..i * MAX_BINS + bins].copy_from_slice(&col[..bins]);
+            let sound = col[..bins].iter().any(|v| *v > db_to_v(PLAYING_DB));
+            self.since_sound = if sound { 0 } else { self.since_sound.saturating_add(1) };
+            let seconds = self.since_sound as f32 * self.hop as f32 / (self.geo.bin_hz * m as f32);
+            self.playing[i] = (1.0 - (seconds - PLAYING_HOLD) / PLAYING_FADE).clamp(0.0, 1.0);
         }
 
         // Feedback: the first Feedback slot that is on sends its output, `delay` columns
@@ -304,6 +322,7 @@ impl Engine {
                 bar_beats: input.bar_beats,
                 cols_per_beat,
                 mosh: input.mosh,
+                playing: self.playing[(c % CLEAN_COLS as u64) as usize],
             };
             let (a, b) = self.rings.split_at_mut(s + 1);
             self.slots[s].process(settings[s], &a[s], b[0].col_mut(c), c, &self.geo, &ctx);
@@ -331,7 +350,7 @@ impl Engine {
             // Peak hold, falling about 10 dB per second.
             let fall = (-(self.hop as f32) / (0.45 * self.geo.bin_hz * m as f32)).exp();
             self.ref_energy = (self.ref_energy * fall).max(e_in);
-            // Never below a −30 dB tone, so a Mask can paint sound into silence.
+            // Never below a −30 dB tone, so a Mask can paint over a very quiet sound.
             let floor = (0.0316 * scale).powi(2);
             let e_out: f32 = self.mag[..bins].iter().map(|a| a * a).sum();
             let limit = self.ref_energy.max(floor) * GUARD;
@@ -415,6 +434,54 @@ pub(crate) mod tests {
     /// The window's five pictures of one moment.
     fn stages(e: &Engine) -> Vec<Vec<f32>> {
         (0..=SLOTS).map(|s| e.last_column(s).to_vec()).collect()
+    }
+
+    fn patterns() -> [[u8; CELLS]; SLOTS] {
+        let stamps = crate::stamp::Stamps::default();
+        std::array::from_fn(|i| stamps.cells[i].clone().try_into().unwrap())
+    }
+
+    fn loudest(y: &[f32]) -> f32 {
+        y.iter().fold(0.0, |a, v| a.max(v.abs()))
+    }
+
+    /// Nothing comes in: nothing comes out, whatever the effect and its knobs.
+    #[test]
+    fn silence_stays_silent() {
+        let quiet = vec![0.0; 48_000 * 2];
+        for fx in Fx::ALL {
+            for (a, b) in [(0.0, 0.0), (0.0, 1.0), (0.5, 0.5), (1.0, 0.0), (1.0, 1.0)] {
+                let mut s = off();
+                s[0] = SlotSettings { fx, on: true, amount: 1.0, a, b };
+                let y = run_with(2048, &quiet, &s, &patterns());
+                assert!(y.iter().all(|v| *v == 0.0), "{fx:?} at {a} {b}: {}", loudest(&y));
+            }
+        }
+        for p in crate::presets::factory() {
+            let s = std::array::from_fn(|i| {
+                let q = &p.slots[i];
+                SlotSettings { fx: q.fx(), on: q.on, amount: q.amount, a: q.a, b: q.b }
+            });
+            let cache = std::array::from_fn(|i| p.slots[i].stamp_cells().map_or([255; CELLS], |c| c.try_into().unwrap()));
+            let y = run_with(2048, &quiet, &s, &cache);
+            assert!(y.iter().all(|v| *v == 0.0), "{}: {}", p.name, loudest(&y));
+        }
+    }
+
+    /// A Mask in Add mode paints while a sound plays, and stops soon after it.
+    #[test]
+    fn mask_add_stops_with_the_sound() {
+        let mut s = off();
+        s[0] = SlotSettings { fx: Fx::Mask, on: true, amount: 1.0, a: 0.5, b: 1.0 };
+        let stop = 48_000 * 2;
+        let full = [[255; CELLS]; SLOTS];
+        for m in [1024, 2048] {
+            let x: Vec<f32> = (0..48_000 * 5).map(|i| if i < stop { 0.01 * (TAU * 440.0 * i as f32 / 48_000.0).sin() } else { 0.0 }).collect();
+            let y = run_with(m, &x, &s, &full);
+            assert!(loudest(&y[48_000..stop]) > 0.05, "m {m}: nothing painted while it plays");
+            let end = stop + latency_for(m) + 48_000 * 6 / 10;
+            assert!(y[end..].iter().all(|v| *v == 0.0), "m {m}: still {} after the sound", loudest(&y[end..]));
+        }
     }
 
     /// Clicks through empty slots: every picture shows the same column at the same time.

@@ -545,6 +545,8 @@ pub struct SlotCtx<'a> {
     pub cols_per_beat: f64,
     /// Goes up by one each time Mosh is pressed.
     pub mosh: u32,
+    /// 1 while a sound comes in, 0 a moment after it: nothing may be added over silence.
+    pub playing: f32,
 }
 
 /// What one slot does this hop.
@@ -910,7 +912,7 @@ impl Slot {
                     let v = src[k];
                     let m = cells.at(geo.stamp[k]);
                     // Filter: brightness scaled by the stamp. Add: the stamp shows through as
-                    // sound (up to about −8 dB) where the input is quieter.
+                    // sound (up to about −8 dB) where the input is quieter, while a sound comes in.
                     // Filtering is even in dB: a shut cell takes MASK_DEPTH off, a half-open one half.
                     let filtered = (v - (1.0 - m) * MASK_DEPTH).max(0.0);
                     if s.b == 0.0 {
@@ -920,7 +922,7 @@ impl Slot {
                     // A rough texture, so painted areas come out as noise rather than a
                     // buzz (a flat block makes RTPGHI line all phases up, once per hop).
                     let h = hash(k as u64 ^ (c << 12)) * MASK_GRAIN;
-                    let added = v.max(m * (MASK_ADD - h));
+                    let added = v.max(m * (MASK_ADD - h) * ctx.playing);
                     out[k] = filtered + (added - filtered) * s.b;
                 }
             }

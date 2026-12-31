@@ -111,6 +111,7 @@ impl Thumbs {
                 bar_beats: 4.,
                 cols_per_beat: COLS_PER_BEAT,
                 mosh: 0,
+                playing: 1.,
             };
             slot.process(set, &ring, &mut out, c, geo, &ctx);
             self.rows.column(&out, &mut pic, x - LOOK);
