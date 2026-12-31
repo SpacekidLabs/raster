@@ -8,6 +8,10 @@ A VST3 / CLAP / AU effect by SpaceKidLabs, written in Rust with nih-plug.
 
 ![RASTER](docs/raster-editor.png)
 
+**Download for macOS:** [the latest release](https://github.com/SpacekidLabs/raster/releases/latest) (macOS 11 or later, Apple Silicon and
+Intel). More on [spacekidlabs.com/tools/raster](https://spacekidlabs.com/tools/raster), with a
+[manual](https://spacekidlabs.com/tools/raster/manual).
+
 The window shows the same moment of the sound five times, left to right: first what goes in, then what each of
 the four slots makes of it. **Ink** was already there, **pink** is what the slot added, **grey** is what it took
 away. The pictures show the left channel; the sound is stereo.

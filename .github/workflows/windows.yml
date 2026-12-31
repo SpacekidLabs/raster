@@ -8,8 +8,7 @@ name: Windows
 
 on:
   push:
-    # Not on main until the first release: add "main" to the branches then.
-    branches: ["windows-build"]
+    branches: ["main", "windows-build"]
     tags: ["v*"]
   workflow_dispatch:
 
